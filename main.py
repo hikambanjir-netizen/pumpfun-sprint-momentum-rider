@@ -370,7 +370,28 @@ class Strategy:
                                        "last_add": self.now}
                 free_cash -= size + state.tx_fee_lamports()
                 slots_free -= 1
-        return orders
+
+        # Final safety guard before replying. (1) Never exceed the harness
+        # per-batch order cap from hello -- exits come first in `orders`, so
+        # truncation drops entries, not exits. (2) Orders decided in this
+        # batch are not pending yet, so free_cash_lamports() ignores them:
+        # scale-ins and entries together could overdraw cash and earn
+        # insufficient_cash rejects that still pay the tx fee. Drop buys
+        # whose amount + tx fee exceeds the remaining budget; sells are
+        # always kept (their fee still counts against the budget).
+        max_orders = int(state.hello.get("caps", {}).get("max_orders_per_batch") or 16)
+        budget = state.free_cash_lamports()
+        tx_fee = state.tx_fee_lamports()
+        kept = []
+        for o in orders:
+            if len(kept) >= max_orders:
+                break
+            cost = tx_fee + (o["quote_lamports"] if o["side"] == "buy" else 0)
+            if o["side"] == "buy" and cost > budget:
+                continue
+            budget -= cost
+            kept.append(o)
+        return kept
 
 
 _strategy = Strategy()
